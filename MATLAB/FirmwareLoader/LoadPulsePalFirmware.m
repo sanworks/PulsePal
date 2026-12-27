@@ -102,7 +102,7 @@ classdef LoadPulsePalFirmware < handle
                 % Pulse Pal 2 and 3 are USB CDC devices, which Linux names /dev/ttyACM0, /dev/ttyACM1...
                 usbSerialPorts = usbSerialPorts(startsWith(usbSerialPorts, '/dev/ttyACM'));
             end
-            obj.PortType(1:length(usbSerialPorts)) = 1;
+            usbSerialPorts = reshape(cellstr(usbSerialPorts), 1, []);
 
             % Get Teensy RawHID boards
             [~, Tstring] = system(['"' obj.tycmd '" list']);
@@ -127,10 +127,12 @@ classdef LoadPulsePalFirmware < handle
                     end
                 end
             end
-            obj.PortType = [obj.PortType ones(1,length(allRawHIDs))*2];
 
-            % Combine lists of USB serial ports & RawHID devices
-            allPorts = [usbSerialPorts allRawHIDs];
+            % Combine lists of RawHID devices & USB serial ports. The RawHID devices come first, so that one is
+            % selected at launch: a Teensy that is an HID device has no Pulse Pal firmware yet (a new board, or one
+            % in its bootloader), so it is the most likely target, where a serial port can be any other device.
+            allPorts = [allRawHIDs usbSerialPorts];
+            obj.PortType = [ones(1,length(allRawHIDs))*2 ones(1,length(usbSerialPorts))];
             if isempty(allPorts)
                 error('Error: No USB serial devices were detected.');
             end
@@ -394,7 +396,14 @@ classdef LoadPulsePalFirmware < handle
         end
 
         function tf = is_teensy_port(obj, port)
+            % True if a port in the list belongs to a Teensy (Windows)
             persistent loaded
+            if strncmp(port, 'SER#', 4)
+                % A RawHID device or a board in its bootloader, listed by its serial number. tycmd lists only
+                % Teensy boards, and no COM port has the name, so the query below would not find it.
+                tf = true;
+                return
+            end
             if isempty(loaded), NET.addAssembly('System.Management'); loaded = true; end
 
             q = sprintf("SELECT PNPDeviceID FROM Win32_PnPEntity WHERE Name LIKE '%%(%s)%%'", port);
@@ -410,14 +419,12 @@ classdef LoadPulsePalFirmware < handle
         function select_target_device(obj, PortName)
             if ispc
                 try
-                    % On PC, ensure that HW v2 is not initially selected if
-                    % Teensy is detected on the first COM port displayed
-                    if obj.PortType(1) == 1
-                        if ~obj.is_teensy_port(PortName)
-                            set(obj.gui.Devices, 'Value', 1);
-                        else
-                            set(obj.gui.Devices, 'Value', 2);
-                        end
+                    % On PC, ensure that HW v2 is not selected if the port selected is a Teensy: a RawHID
+                    % device or a board in its bootloader (listed by tycmd as SER#...), or a Teensy's COM port
+                    if ~obj.is_teensy_port(PortName)
+                        set(obj.gui.Devices, 'Value', 1);
+                    else
+                        set(obj.gui.Devices, 'Value', 2);
                     end
                 catch
                     % Fail silently, this is a nice-to-have
